@@ -1,0 +1,133 @@
+import { createFileRoute, Link } from "@tanstack/react-router";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useEffect, useRef, useState } from "react";
+import { supabase } from "@/integrations/supabase/client";
+import { useSession } from "@/hooks/use-session";
+import { fetchFeed, type FeedVideo } from "@/lib/feed";
+import { controllaTesto, messaggioTestoBloccato } from "@/lib/controlla-testo";
+
+export const Route = createFileRoute("/")({
+  head: () => ({ meta: [{ title: "Timmtamp — brevi video da scoprire" }, { name: "description", content: "Guarda e pubblica brevi video, metti mi piace e commenta." }, { property: "og:title", content: "Timmtamp — brevi video da scoprire" }, { property: "og:description", content: "Guarda e pubblica brevi video, metti mi piace e commenta." }, { property: "og:type", content: "website" }, { name: "twitter:card", content: "summary" }] }),
+  component: Index,
+});
+
+function Clip({ c, userId }: { c: FeedVideo; userId: string | null }) {
+  const qc = useQueryClient();
+  const ref = useRef<HTMLVideoElement>(null);
+  const [paused, setPaused] = useState(false);
+  const [open, setOpen] = useState(false);
+  const [draft, setDraft] = useState("");
+  const [msg, setMsg] = useState("");
+  const [commentError, setCommentError] = useState("");
+  const liked = !!userId && c.likes.includes(userId);
+
+  useEffect(() => {
+    const v = ref.current; if (!v) return;
+    const io = new IntersectionObserver(([e]) => {
+      if (e?.isIntersecting) { v.play().catch(() => {}); setPaused(false); } else v.pause();
+    }, { threshold: 0.6 });
+    io.observe(v);
+    return () => io.disconnect();
+  }, []);
+
+  const needLogin = () => { setMsg("Accedi per partecipare"); setTimeout(() => setMsg(""), 2000); };
+  const toggleLike = async () => {
+    if (!userId) return needLogin();
+    if (liked) await supabase.from("likes").delete().eq("video_id", c.id).eq("user_id", userId);
+    else await supabase.from("likes").insert({ video_id: c.id, user_id: userId });
+    qc.invalidateQueries({ queryKey: ["feed"] });
+  };
+  const send = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!userId) return needLogin();
+    const body = draft.trim(); if (!body) return;
+    if (!controllaTesto(body)) return setCommentError(messaggioTestoBloccato);
+    setCommentError("");
+    await supabase.from("comments").insert({ video_id: c.id, user_id: userId, body });
+    setDraft("");
+    qc.invalidateQueries({ queryKey: ["feed"] });
+  };
+  const remove = async () => {
+    await supabase.from("videos").delete().eq("id", c.id);
+    qc.invalidateQueries({ queryKey: ["feed"] });
+  };
+  const toggle = () => { const v = ref.current; if (!v) return; if (v.paused) { v.play(); setPaused(false); } else { v.pause(); setPaused(true); } };
+
+  return (
+    <section className="relative h-[calc(100dvh-4.5rem)] w-full snap-start overflow-hidden bg-card">
+      <video ref={ref} src={c.src} loop muted playsInline className="h-full w-full object-cover" onClick={toggle} onDoubleClick={() => !liked && toggleLike()} />
+      {paused && <div className="pointer-events-none absolute inset-0 grid place-items-center text-7xl opacity-80">▶</div>}
+      {msg && <div className="absolute left-1/2 top-20 -translate-x-1/2 rounded-full bg-primary px-4 py-2 text-sm font-bold text-primary-foreground">{msg}</div>}
+      <div className="pointer-events-none absolute inset-x-0 bottom-0 h-1/2 bg-linear-to-t from-background/90 to-transparent" />
+      <div className="absolute bottom-6 left-4 right-24 min-w-0">
+        <span className="font-display text-lg">@{c.username}</span>
+        {c.caption && <p className="mt-1 text-sm text-foreground/90">{c.caption}</p>}
+      </div>
+      <div className="absolute bottom-8 right-3 flex flex-col items-center gap-5">
+        <Action label="Mi piace" icon={liked ? "💖" : "🤍"} count={c.likes.length} onClick={toggleLike} />
+        <Action label="Commenti" icon="💬" count={c.comments.length} onClick={() => setOpen(true)} />
+        {userId === c.user_id && <Action label="Elimina" icon="🗑" count="Elimina" onClick={remove} />}
+      </div>
+      {open && (
+        <div className="absolute inset-x-0 bottom-0 z-10 max-h-[60%] rounded-t-3xl bg-popover p-4 text-popover-foreground">
+          <div className="mb-3 flex justify-between"><h2 className="font-display">Commenti</h2><button onClick={() => setOpen(false)} aria-label="Chiudi">✕</button></div>
+          <ul className="mb-3 max-h-48 space-y-2 overflow-y-auto text-sm">
+            {c.comments.length === 0 && <li className="text-muted-foreground">Ancora nessun commento. Scrivi il primo!</li>}
+            {c.comments.map((t) => <li key={t.id}><b>@{t.username}</b> {t.body}</li>)}
+          </ul>
+          {userId ? (
+            <form className="flex flex-wrap gap-2" onSubmit={send}>
+              <input value={draft} maxLength={500} onChange={(e) => setDraft(e.target.value)} placeholder="Aggiungi un commento…" className="min-w-0 flex-1 rounded-full bg-input px-4 py-2 text-sm outline-hidden" />
+              <button className="rounded-full bg-primary px-4 text-sm font-bold text-primary-foreground">Invia</button>
+              {commentError && <p role="alert" className="w-full text-sm text-destructive">{commentError}</p>}
+            </form>
+          ) : <Link to="/auth" className="block rounded-full bg-primary py-2 text-center text-sm font-bold text-primary-foreground">Accedi per commentare</Link>}
+        </div>
+      )}
+    </section>
+  );
+}
+
+function Action({ icon, count, onClick, label }: { icon: string; count: number | string; onClick: () => void; label: string }) {
+  return (
+    <button onClick={onClick} aria-label={label} className="flex flex-col items-center text-xs font-bold">
+      <span className="grid h-12 w-12 place-items-center rounded-2xl bg-background/50 text-2xl backdrop-blur-md">{icon}</span>
+      <span className="mt-1">{count}</span>
+    </button>
+  );
+}
+
+function Index() {
+  const { user } = useSession();
+  const { data, isLoading, error } = useQuery({ queryKey: ["feed"], queryFn: fetchFeed });
+  return (
+    <main className="mx-auto h-dvh max-w-md bg-background text-foreground">
+      <header className="fixed inset-x-0 top-0 z-20 mx-auto flex max-w-md items-center justify-between px-4 py-3">
+        <span className="font-display text-2xl text-primary">timmtamp</span>
+        <div className="flex items-center gap-2 text-sm font-bold">
+          <Link to="/carica" className="rounded-full bg-primary px-4 py-1.5 text-primary-foreground">+ Carica</Link>
+          {user
+            ? <button onClick={() => supabase.auth.signOut()} className="rounded-full bg-secondary px-3 py-1.5">Esci</button>
+            : <Link to="/auth" className="rounded-full bg-secondary px-3 py-1.5">Accedi</Link>}
+        </div>
+      </header>
+      {isLoading ? (
+        <div className="grid h-dvh place-items-center text-muted-foreground">Caricamento…</div>
+      ) : error ? (
+        <div className="grid h-dvh place-items-center text-muted-foreground">Non riesco a caricare i video. Riprova.</div>
+      ) : !data?.length ? (
+        <div className="grid h-dvh place-items-center px-8 text-center">
+          <div>
+            <p className="font-display text-3xl">Ancora nessun video</p>
+            <p className="mt-2 text-muted-foreground">Sii il primo a pubblicarne uno!</p>
+            <Link to="/carica" className="mt-6 inline-block rounded-full bg-primary px-6 py-3 font-bold text-primary-foreground">Carica il primo video</Link>
+          </div>
+        </div>
+      ) : (
+        <div className="h-[calc(100dvh-4.5rem)] snap-y snap-mandatory overflow-y-scroll">
+          {data.map((c) => <Clip key={c.id} c={c} userId={user?.id ?? null} />)}
+        </div>
+      )}
+    </main>
+  );
+}
